@@ -6,22 +6,39 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.io.Serializable;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import java.util.stream.Stream;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
 import org.apache.commons.io.FileUtils;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -31,11 +48,274 @@ import org.junit.jupiter.params.provider.MethodSource;
  */
 class PrefetchingTest implements Serializable {
 
+    private static Path jarDir;
+    private static Path jar1Path;
+    private static Path jar2Path;
+
     private transient URLClassLoader cl;
     private File dir;
 
     // checksum of the jar files to force loading
     private Checksum sum1, sum2;
+
+    @BeforeAll
+    static void createTestJars() throws IOException {
+        jarDir = Files.createTempDirectory("remoting-test-client");
+        Path srcDir = jarDir.resolve("src");
+        Path classesDir = jarDir.resolve("classes");
+        Files.createDirectories(classesDir);
+
+        Map<String, String> sources = Map.of(
+                "test/ClassLoadingFromJarTester.java",
+                """
+                package test;
+
+                import hudson.remoting.Callable;
+                import java.util.function.Function;
+                import org.jenkinsci.remoting.RoleChecker;
+
+                public class ClassLoadingFromJarTester implements Callable<Object, Exception>, Function<Function, Void> {
+                    public Function verifier;
+
+                    @Override
+                    public Object call() throws Exception {
+                        return verifier.apply(this);
+                    }
+
+                    @Override
+                    public Void apply(Function function) {
+                        this.verifier = function;
+                        return null;
+                    }
+
+                    @Override
+                    public void checkRoles(RoleChecker checker) throws SecurityException {
+                        throw new UnsupportedOperationException();
+                    }
+                }
+                """,
+                "test/Foo.java",
+                """
+                package test;
+
+                import java.io.Serializable;
+                import java.util.Objects;
+                import java.util.function.Predicate;
+
+                public class Foo implements Predicate<Void>, Serializable {
+                    Foo1 one = new Foo1();
+                    Foo2 two = new Foo2();
+
+                    public static class Foo1 implements Serializable {
+                        public static class Foo11 implements Serializable {}
+                        public static class Foo12 implements Serializable {}
+
+                        Foo11 one = new Foo11();
+                        Foo12 two = new Foo12();
+
+                        public void validate() {
+                            Objects.requireNonNull(one);
+                            Objects.requireNonNull(two);
+                        }
+                    }
+
+                    public static class Foo2 implements Serializable {
+                        public static class Foo21 implements Serializable {}
+                        public class Foo22 implements Serializable {}
+
+                        Foo21 one = new Foo21();
+                        Foo22 two = new Foo22();
+
+                        public void validate() {
+                            Objects.requireNonNull(one);
+                            Objects.requireNonNull(two);
+                        }
+                    }
+
+                    @Override
+                    public boolean test(Void aVoid) {
+                        one.validate();
+                        two.validate();
+                        return true;
+                    }
+                }
+                """,
+                "test/HelloGetResource.java",
+                """
+                package test;
+
+                import hudson.remoting.Callable;
+                import java.io.IOException;
+                import java.io.InputStream;
+                import java.net.URL;
+                import java.net.URLConnection;
+                import java.nio.charset.StandardCharsets;
+                import org.jenkinsci.remoting.RoleChecker;
+
+                public class HelloGetResource implements Callable<String, IOException> {
+                    final boolean useCaches;
+
+                    public HelloGetResource() {
+                        this(true);
+                    }
+
+                    public HelloGetResource(boolean useCaches) {
+                        this.useCaches = useCaches;
+                    }
+
+                    @Override
+                    public String call() throws IOException {
+                        URL u = getClass().getResource("hello.txt");
+                        URLConnection connection = u.openConnection();
+                        if (!useCaches) {
+                            connection.setUseCaches(false);
+                        }
+                        try (InputStream istream = connection.getInputStream()) {
+                            return u + "::" + new String(istream.readAllBytes(), StandardCharsets.UTF_8);
+                        }
+                    }
+
+                    @Override
+                    public void checkRoles(RoleChecker checker) throws SecurityException {
+                        throw new UnsupportedOperationException();
+                    }
+                }
+                """,
+                "test/HelloGetResourceAsStream.java",
+                """
+                package test;
+
+                import hudson.remoting.Callable;
+                import java.io.IOException;
+                import java.io.InputStream;
+                import java.nio.charset.StandardCharsets;
+                import org.jenkinsci.remoting.RoleChecker;
+
+                public class HelloGetResourceAsStream implements Callable<String, IOException> {
+                    @Override
+                    public String call() throws IOException {
+                        try (InputStream istream = getClass().getResourceAsStream("hello.txt")) {
+                            return new String(istream.readAllBytes(), StandardCharsets.UTF_8);
+                        }
+                    }
+
+                    @Override
+                    public void checkRoles(RoleChecker checker) throws SecurityException {
+                        throw new UnsupportedOperationException();
+                    }
+                }
+                """,
+                "test/HelloGetResources.java",
+                """
+                package test;
+
+                import hudson.remoting.Callable;
+                import java.io.IOException;
+                import java.io.InputStream;
+                import java.net.URL;
+                import java.net.URLConnection;
+                import java.nio.charset.StandardCharsets;
+                import java.util.Enumeration;
+                import org.jenkinsci.remoting.RoleChecker;
+
+                public class HelloGetResources implements Callable<String, IOException> {
+                    final boolean useCaches;
+
+                    public HelloGetResources() {
+                        this(true);
+                    }
+
+                    public HelloGetResources(boolean useCaches) {
+                        this.useCaches = useCaches;
+                    }
+
+                    @Override
+                    public String call() throws IOException {
+                        Enumeration<URL> e = getClass().getClassLoader().getResources("test/hello.txt");
+                        StringBuilder b = new StringBuilder();
+                        while (e.hasMoreElements()) {
+                            URL u = e.nextElement();
+                            URLConnection connection = u.openConnection();
+                            if (!useCaches) {
+                                connection.setUseCaches(false);
+                            }
+                            b.append(u);
+                            b.append("::");
+                            try (InputStream istream = connection.getInputStream()) {
+                                b.append(new String(istream.readAllBytes(), StandardCharsets.UTF_8));
+                            }
+                            b.append('\\n');
+                        }
+                        return b.toString();
+                    }
+
+                    @Override
+                    public void checkRoles(RoleChecker checker) throws SecurityException {
+                        throw new UnsupportedOperationException();
+                    }
+                }
+                """);
+
+        List<Path> sourceFiles = sources.entrySet().stream()
+                .map(entry -> {
+                    Path file = srcDir.resolve(entry.getKey());
+                    try {
+                        Files.createDirectories(file.getParent());
+                        return Files.writeString(file, entry.getValue(), StandardCharsets.UTF_8);
+                    } catch (IOException e) {
+                        throw new UncheckedIOException(e);
+                    }
+                })
+                .toList();
+
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler, "JDK JavaCompiler is required to compile test helper JARs");
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        try (StandardJavaFileManager fileManager = compiler.getStandardFileManager(diagnostics, null, null)) {
+            Iterable<? extends JavaFileObject> compilationUnits = fileManager.getJavaFileObjectsFromPaths(sourceFiles);
+            List<String> options =
+                    List.of("-d", classesDir.toString(), "-classpath", System.getProperty("java.class.path"));
+            boolean compiled = Boolean.TRUE.equals(
+                    compiler.getTask(null, fileManager, diagnostics, options, null, compilationUnits)
+                            .call());
+            assertTrue(compiled, () -> "Failed to compile test helper classes: " + diagnostics.getDiagnostics());
+        }
+
+        jar1Path = jarDir.resolve("remoting-test-client.jar");
+        try (OutputStream os = Files.newOutputStream(jar1Path);
+                JarOutputStream jos = new JarOutputStream(os);
+                Stream<Path> classFiles = Files.walk(classesDir)) {
+            for (Path p : classFiles.filter(Files::isRegularFile).toList()) {
+                String entryName = classesDir.relativize(p).toString().replace('\\', '/');
+                jos.putNextEntry(new JarEntry(entryName));
+                Files.copy(p, jos);
+                jos.closeEntry();
+            }
+            jos.putNextEntry(new JarEntry("test/hello.txt"));
+            jos.write("hello".getBytes(StandardCharsets.UTF_8));
+            jos.closeEntry();
+        }
+
+        jar2Path = jarDir.resolve("remoting-test-client-tests.jar");
+        try (OutputStream os = Files.newOutputStream(jar2Path);
+                JarOutputStream jos = new JarOutputStream(os)) {
+            jos.putNextEntry(new JarEntry("test/hello.txt"));
+            jos.write("hello2".getBytes(StandardCharsets.UTF_8));
+            jos.closeEntry();
+        }
+    }
+
+    @AfterAll
+    static void deleteTestJars() throws IOException {
+        if (jarDir == null) {
+            return;
+        }
+        if (Launcher.isWindows()) {
+            FileUtils.deleteQuietly(jarDir.toFile());
+        } else {
+            FileUtils.deleteDirectory(jarDir.toFile());
+        }
+    }
 
     void withChannel(ChannelRunner channelRunner, ChannelRunner.ConsumerThrowable<Channel, Exception> f)
             throws Exception {
@@ -43,18 +323,11 @@ class PrefetchingTest implements Serializable {
     }
 
     protected void setUp(Channel channel) throws Exception {
-        URI jar1 = getClass()
-                .getClassLoader()
-                .getResource("remoting-test-client.jar")
-                .toURI();
-        URI jar2 = getClass()
-                .getClassLoader()
-                .getResource("remoting-test-client-tests.jar")
-                .toURI();
+        URI jar1 = jar1Path.toUri();
+        URI jar2 = jar2Path.toUri();
 
         cl = new URLClassLoader(
-                new URL[] {toFile(jar1).toURI().toURL(), toFile(jar2).toURI().toURL()},
-                this.getClass().getClassLoader());
+                new URL[] {jar1.toURL(), jar2.toURL()}, this.getClass().getClassLoader());
 
         dir = Files.createTempDirectory("remoting-cache").toFile();
 
@@ -62,10 +335,6 @@ class PrefetchingTest implements Serializable {
         channel.call(new JarCacherCallable());
         sum1 = channel.jarLoader.calcChecksum(jar1);
         sum2 = channel.jarLoader.calcChecksum(jar2);
-    }
-
-    private File toFile(URI uri) {
-        return new File(uri);
     }
 
     @AfterEach

@@ -291,37 +291,6 @@ THE SOFTWARE.
         </executions>
       </plugin>
       <plugin>
-        <artifactId>maven-dependency-plugin</artifactId>
-        <executions>
-          <execution>
-            <id>resgen</id>
-            <goals>
-              <goal>copy</goal>
-            </goals>
-            <phase>process-test-classes</phase>
-            <configuration>
-              <artifactItems>
-                <artifactItem>
-                  <groupId>org.jenkins-ci</groupId>
-                  <artifactId>remoting-test-client</artifactId>
-                  <version>68.vc9a_c9f451b_7b_</version>
-                  <outputDirectory>target/test-classes</outputDirectory>
-                  <destFileName>remoting-test-client.jar</destFileName>
-                </artifactItem>
-                <artifactItem>
-                  <groupId>org.jenkins-ci</groupId>
-                  <artifactId>remoting-test-client</artifactId>
-                  <version>68.vc9a_c9f451b_7b_</version>
-                  <classifier>tests</classifier>
-                  <outputDirectory>target/test-classes</outputDirectory>
-                  <destFileName>remoting-test-client-tests.jar</destFileName>
-                </artifactItem>
-              </artifactItems>
-            </configuration>
-          </execution>
-        </executions>
-      </plugin>
-      <plugin>
         <artifactId>maven-assembly-plugin</artifactId>
         <configuration>
           <descriptors>
