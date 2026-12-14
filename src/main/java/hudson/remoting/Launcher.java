@@ -44,6 +44,7 @@ import java.net.Socket;
 import java.net.URL;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -84,6 +85,7 @@ import org.kohsuke.args4j.Argument;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
 import org.kohsuke.args4j.Option;
+import org.kohsuke.args4j.ParserProperties;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
@@ -243,6 +245,10 @@ public class Launcher {
     public List<String> candidateCertificates;
 
     private List<X509Certificate> x509Certificates;
+
+    List<X509Certificate> getX509Certificates() {
+        return x509Certificates == null ? List.of() : List.copyOf(x509Certificates);
+    }
 
     private SSLSocketFactory sslSocketFactory;
 
@@ -454,9 +460,9 @@ public class Launcher {
 
     public static void main(String... args) throws IOException, InterruptedException {
         Launcher launcher = new Launcher();
-        CmdLineParser parser = new CmdLineParser(launcher);
+        CmdLineParser parser = createParser(launcher);
         try {
-            parser.parseArgument(args);
+            parseArguments(parser, args);
             if (launcher.args.size() == 2) {
                 System.err.println(
                         "WARNING: Providing the secret and agent name as positional arguments is deprecated; use \"-secret\" and \"-name\" instead.");
@@ -539,7 +545,7 @@ public class Launcher {
     }
 
     @SuppressFBWarnings(value = "PATH_TRAVERSAL_IN", justification = "Parameter supplied by user / administrator.")
-    private void createX509Certificates() {
+    void createX509Certificates() {
         if (candidateCertificates != null && !candidateCertificates.isEmpty()) {
             CertificateFactory factory;
             try {
@@ -653,8 +659,8 @@ public class Launcher {
 
         // Parse the server's pseudo-JNLP output
         Launcher bootstrap = new Launcher();
-        CmdLineParser parser = new CmdLineParser(bootstrap);
-        parser.parseArgument(jnlpArgs.toArray(new String[0]));
+        CmdLineParser parser = createParser(bootstrap);
+        parseArguments(parser, jnlpArgs.toArray(new String[0]));
         normalizeArguments(bootstrap);
         validateInboundAgentArgs(bootstrap);
 
@@ -682,6 +688,59 @@ public class Launcher {
         if (bootstrap.failIfWorkDirIsMissing != WorkDirManager.DEFAULT_FAIL_IF_WORKDIR_IS_MISSING) {
             failIfWorkDirIsMissing = bootstrap.failIfWorkDirIsMissing;
         }
+    }
+
+    private static CmdLineParser createParser(Launcher launcher) {
+        return new CmdLineParser(launcher, ParserProperties.defaults().withAtSyntax(false));
+    }
+
+    static void parseArguments(Launcher launcher, String... args) throws CmdLineException {
+        parseArguments(createParser(launcher), args);
+    }
+
+    private static void parseArguments(CmdLineParser parser, String... args) throws CmdLineException {
+        parser.parseArgument(expandAtFiles(parser, args));
+    }
+
+    /**
+     * Expands {@code @file} arguments in the same manner as args4j, while preserving {@code @file}
+     * values passed to {@code -cert} so {@link #createX509Certificates()} can load multi-line PEM
+     * files instead of having args4j parse PEM lines as CLI options.
+     */
+    @SuppressFBWarnings(value = "PATH_TRAVERSAL_IN", justification = "Parameter supplied by user / administrator.")
+    private static String[] expandAtFiles(CmdLineParser parser, String[] args) throws CmdLineException {
+        List<String> result = new ArrayList<>();
+        boolean skipNextAtExpansion = false;
+        boolean parsingOptions = true;
+        for (String arg : args) {
+            if (skipNextAtExpansion) {
+                result.add(arg);
+                skipNextAtExpansion = false;
+                continue;
+            }
+            if (parsingOptions && "--".equals(arg)) {
+                parsingOptions = false;
+                result.add(arg);
+                continue;
+            }
+            if (arg.startsWith("@")) {
+                File file = new File(arg.substring(1));
+                if (!file.exists()) {
+                    throw new CmdLineException(parser, "No such file: " + file.getPath());
+                }
+                try {
+                    result.addAll(Files.readAllLines(file.toPath()));
+                } catch (IOException e) {
+                    throw new CmdLineException(parser, "Failed to read " + file, e);
+                }
+            } else {
+                result.add(arg);
+                if (parsingOptions && "-cert".equals(arg)) {
+                    skipNextAtExpansion = true;
+                }
+            }
+        }
+        return result.toArray(new String[0]);
     }
 
     private static void normalizeArguments(Launcher launcher) throws CmdLineException {
