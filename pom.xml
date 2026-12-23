@@ -105,7 +105,7 @@ THE SOFTWARE.
       <groupId>jakarta.websocket</groupId>
       <artifactId>jakarta.websocket-client-api</artifactId>
       <version>2.2.0</version>
-      <scope>provided</scope>
+      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>net.jcip</groupId>
@@ -358,6 +358,23 @@ THE SOFTWARE.
       </plugin>
       <plugin>
         <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>packaged-agent-test</id>
+            <phase>integration-test</phase>
+            <goals>
+              <goal>test</goal>
+            </goals>
+            <configuration>
+              <includes>
+                <include>**/AgentJarIT.java</include>
+              </includes>
+              <systemPropertyVariables>
+                <agentJar>${project.build.directory}/${project.build.finalName}.jar</agentJar>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+        </executions>
         <configuration>
           <rerunFailingTestsCount>4</rerunFailingTestsCount>
           <properties>
