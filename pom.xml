@@ -370,7 +370,7 @@ THE SOFTWARE.
       </plugin>
       <plugin>
         <artifactId>maven-failsafe-plugin</artifactId>
-        <version>3.7.0</version>
+        <version>${maven-surefire-plugin.version}</version>
         <executions>
           <execution>
             <id>packaged-agent-test</id>
