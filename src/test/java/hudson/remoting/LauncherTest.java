@@ -5,10 +5,14 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +20,7 @@ import java.security.cert.CertificateEncodingException;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import javax.xml.parsers.ParserConfigurationException;
 import org.jenkinsci.remoting.protocol.cert.RSAKeyPairExtension;
 import org.jenkinsci.remoting.protocol.cert.X509CertificateExtension;
@@ -175,6 +180,90 @@ class LauncherTest {
         launcher.createX509Certificates();
         assertThat(launcher.candidateCertificates, contains("@" + missingCert));
         assertThat(launcher.getX509Certificates(), is(empty()));
+    }
+
+    @Test
+    void parseArguments_certSplitAcrossResponseFileBoundaryAndNonRecursive(@TempDir Path tempDir) throws Exception {
+        Path rootPem =
+                Files.writeString(tempDir.resolve("root.pem"), toPem(ROOT_CERT.certificate()), StandardCharsets.UTF_8);
+        Path intermediatePem = Files.writeString(
+                tempDir.resolve("intermediate.pem"), toPem(INTERMEDIATE_CERT.certificate()), StandardCharsets.UTF_8);
+        Path optionsFile = tempDir.resolve("options.txt");
+        Files.write(
+                optionsFile,
+                List.of(
+                        "-url",
+                        "https://jenkins.example.com/",
+                        "-secret",
+                        "@nested-not-expanded",
+                        "-name",
+                        "--",
+                        "-cert"),
+                StandardCharsets.UTF_8);
+        Path tailOptionsFile = tempDir.resolve("tail.txt");
+        Files.write(tailOptionsFile, List.of("-cert", "@" + intermediatePem), StandardCharsets.UTF_8);
+
+        Launcher launcher = new Launcher();
+        Launcher.parseArguments(launcher, "@" + optionsFile, "@" + rootPem, "@" + tailOptionsFile);
+        launcher.createX509Certificates();
+
+        assertThat(launcher.secret, is("@nested-not-expanded"));
+        assertThat(launcher.name, is("--"));
+        assertThat(launcher.candidateCertificates, contains("@" + rootPem, "@" + intermediatePem));
+        assertThat(launcher.getX509Certificates(), contains(ROOT_CERT.certificate(), INTERMEDIATE_CERT.certificate()));
+    }
+
+    @Test
+    void parseArguments_responseFileUsesPlatformCharset(@TempDir Path tempDir) throws Exception {
+        Path rootPem =
+                Files.writeString(tempDir.resolve("root.pem"), toPem(ROOT_CERT.certificate()), StandardCharsets.UTF_8);
+        Path argsFile = tempDir.resolve("options-latin1.txt");
+        Files.write(
+                argsFile,
+                List.of("-name", "caf\u00e9", "-workDir", "dir-\u00fc", "-cert"),
+                StandardCharsets.ISO_8859_1);
+
+        Path javaExecutable =
+                Path.of(System.getProperty("java.home"), "bin", Launcher.isWindows() ? "java.exe" : "java");
+        Process process = new ProcessBuilder(
+                        javaExecutable.toString(),
+                        "-Dfile.encoding=ISO-8859-1",
+                        "-cp",
+                        System.getProperty("java.class.path"),
+                        PlatformCharsetProbe.class.getName(),
+                        argsFile.toString(),
+                        rootPem.toString())
+                .redirectErrorStream(true)
+                .start();
+        process.getOutputStream().close();
+        String output;
+        try {
+            output = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
+            assertTrue(process.waitFor(10, TimeUnit.SECONDS), "Timed out waiting for probe JVM: " + output);
+        } finally {
+            process.destroyForcibly();
+        }
+        assertEquals(0, process.exitValue(), "Probe JVM failed:\n" + output);
+    }
+
+    public static final class PlatformCharsetProbe {
+        public static void main(String[] args) throws Exception {
+            if (!StandardCharsets.ISO_8859_1.equals(Charset.defaultCharset())) {
+                throw new AssertionError("Expected ISO-8859-1 default charset, got " + Charset.defaultCharset());
+            }
+            Launcher launcher = new Launcher();
+            Launcher.parseArguments(launcher, "@" + args[0], "@" + args[1]);
+            launcher.createX509Certificates();
+            if (!"caf\u00e9".equals(launcher.name)) {
+                throw new AssertionError("Unexpected name: " + launcher.name);
+            }
+            if (!new File("dir-\u00fc").equals(launcher.workDir)) {
+                throw new AssertionError("Unexpected workDir: " + launcher.workDir);
+            }
+            if (launcher.getX509Certificates().size() != 1) {
+                throw new AssertionError("Unexpected certificates: " + launcher.getX509Certificates());
+            }
+        }
     }
 
     private static String toPem(X509Certificate cert) throws CertificateEncodingException {

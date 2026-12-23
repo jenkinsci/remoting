@@ -43,6 +43,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
 import java.net.URLConnection;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -709,38 +710,39 @@ public class Launcher {
      */
     @SuppressFBWarnings(value = "PATH_TRAVERSAL_IN", justification = "Parameter supplied by user / administrator.")
     private static String[] expandAtFiles(CmdLineParser parser, String[] args) throws CmdLineException {
-        List<String> result = new ArrayList<>();
-        boolean skipNextAtExpansion = false;
-        boolean parsingOptions = true;
+        AtFileExpansionState state = new AtFileExpansionState();
         for (String arg : args) {
-            if (skipNextAtExpansion) {
-                result.add(arg);
-                skipNextAtExpansion = false;
+            if (state.skipNextAtExpansion || !arg.startsWith("@")) {
+                state.accept(arg);
                 continue;
             }
-            if (parsingOptions && "--".equals(arg)) {
-                parsingOptions = false;
-                result.add(arg);
-                continue;
+            File file = new File(arg.substring(1));
+            if (!file.exists()) {
+                throw new CmdLineException(parser, "No such file: " + file.getPath());
             }
-            if (arg.startsWith("@")) {
-                File file = new File(arg.substring(1));
-                if (!file.exists()) {
-                    throw new CmdLineException(parser, "No such file: " + file.getPath());
+            try {
+                for (String line : Files.readAllLines(file.toPath(), Charset.defaultCharset())) {
+                    state.accept(line);
                 }
-                try {
-                    result.addAll(Files.readAllLines(file.toPath()));
-                } catch (IOException e) {
-                    throw new CmdLineException(parser, "Failed to read " + file, e);
-                }
-            } else {
-                result.add(arg);
-                if (parsingOptions && "-cert".equals(arg)) {
-                    skipNextAtExpansion = true;
-                }
+            } catch (IOException e) {
+                throw new CmdLineException(parser, "Failed to read " + file, e);
             }
         }
-        return result.toArray(new String[0]);
+        return state.result.toArray(new String[0]);
+    }
+
+    private static final class AtFileExpansionState {
+        private final List<String> result = new ArrayList<>();
+        private boolean skipNextAtExpansion;
+
+        private void accept(String token) {
+            result.add(token);
+            if (skipNextAtExpansion) {
+                skipNextAtExpansion = false;
+            } else if ("-cert".equals(token)) {
+                skipNextAtExpansion = true;
+            }
+        }
     }
 
     private static void normalizeArguments(Launcher launcher) throws CmdLineException {
