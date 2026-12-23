@@ -223,6 +223,7 @@ class LauncherTest {
                 List.of("-name", "caf\u00e9", "-workDir", "dir-\u00fc", "-cert"),
                 StandardCharsets.ISO_8859_1);
 
+        Path probeOutput = tempDir.resolve("probe.log");
         Path javaExecutable =
                 Path.of(System.getProperty("java.home"), "bin", Launcher.isWindows() ? "java.exe" : "java");
         Process process = new ProcessBuilder(
@@ -234,16 +235,79 @@ class LauncherTest {
                         argsFile.toString(),
                         rootPem.toString())
                 .redirectErrorStream(true)
+                .redirectOutput(probeOutput.toFile())
                 .start();
         process.getOutputStream().close();
-        String output;
+        boolean finished;
         try {
-            output = new String(process.getInputStream().readAllBytes(), StandardCharsets.ISO_8859_1);
-            assertTrue(process.waitFor(10, TimeUnit.SECONDS), "Timed out waiting for probe JVM: " + output);
+            finished = process.waitFor(10, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                process.waitFor(5, TimeUnit.SECONDS);
+            }
         } finally {
             process.destroyForcibly();
         }
+        String output = Files.readString(probeOutput, StandardCharsets.ISO_8859_1);
+        assertTrue(finished, "Timed out waiting for probe JVM:\n" + output);
         assertEquals(0, process.exitValue(), "Probe JVM failed:\n" + output);
+    }
+
+    @Test
+    void parseArguments_certAsOptionOperandDoesNotSuppressAtFileExpansion(@TempDir Path tempDir) throws Exception {
+        Path rootPem =
+                Files.writeString(tempDir.resolve("root.pem"), toPem(ROOT_CERT.certificate()), StandardCharsets.UTF_8);
+        Path intermediatePem = Files.writeString(
+                tempDir.resolve("intermediate.pem"), toPem(INTERMEDIATE_CERT.certificate()), StandardCharsets.UTF_8);
+        Path optionsFile = tempDir.resolve("options.txt");
+        Files.write(
+                optionsFile,
+                List.of("-url", "https://jenkins.example.com/", "-secret", "deadbeef", "-cert", "@" + rootPem),
+                StandardCharsets.UTF_8);
+
+        Launcher launcher = new Launcher();
+        Launcher.parseArguments(launcher, "-name", "-cert", "@" + optionsFile, "-cert", "@" + intermediatePem);
+        launcher.createX509Certificates();
+
+        assertThat(launcher.name, is("-cert"));
+        assertThat(launcher.secret, is("deadbeef"));
+        assertThat(launcher.candidateCertificates, contains("@" + rootPem, "@" + intermediatePem));
+        assertThat(launcher.getX509Certificates(), contains(ROOT_CERT.certificate(), INTERMEDIATE_CERT.certificate()));
+
+        Path prefixFile = tempDir.resolve("prefix.txt");
+        Files.write(
+                prefixFile,
+                List.of("-webSocket", "-url", "https://jenkins.example.com/", "-name"),
+                StandardCharsets.UTF_8);
+        Path tailFile = tempDir.resolve("tail.txt");
+        Files.write(tailFile, List.of("-secret", "s3cr3t", "-cert", "@" + rootPem), StandardCharsets.UTF_8);
+
+        Launcher splitOperand = new Launcher();
+        Launcher.parseArguments(splitOperand, "@" + prefixFile, "-cert", "@" + tailFile);
+        splitOperand.createX509Certificates();
+
+        assertThat(splitOperand.webSocket, is(true));
+        assertThat(splitOperand.name, is("-cert"));
+        assertThat(splitOperand.secret, is("s3cr3t"));
+        assertThat(splitOperand.getX509Certificates(), contains(ROOT_CERT.certificate()));
+
+        Launcher inlineAndFlag = new Launcher();
+        Launcher.parseArguments(
+                inlineAndFlag,
+                "-name=-cert",
+                "@" + tailFile,
+                "-webSocket",
+                "-url",
+                "https://jenkins.example.com/",
+                "-cert",
+                "@" + intermediatePem);
+        inlineAndFlag.createX509Certificates();
+
+        assertThat(inlineAndFlag.name, is("-cert"));
+        assertThat(inlineAndFlag.webSocket, is(true));
+        assertThat(
+                inlineAndFlag.getX509Certificates(),
+                contains(ROOT_CERT.certificate(), INTERMEDIATE_CERT.certificate()));
     }
 
     public static final class PlatformCharsetProbe {

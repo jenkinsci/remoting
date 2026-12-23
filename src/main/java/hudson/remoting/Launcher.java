@@ -55,6 +55,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -85,8 +86,11 @@ import org.jenkinsci.remoting.util.https.NoCheckHostnameVerifier;
 import org.kohsuke.args4j.Argument;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
+import org.kohsuke.args4j.NamedOptionDef;
 import org.kohsuke.args4j.Option;
 import org.kohsuke.args4j.ParserProperties;
+import org.kohsuke.args4j.spi.BooleanOptionHandler;
+import org.kohsuke.args4j.spi.OptionHandler;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
@@ -710,7 +714,7 @@ public class Launcher {
      */
     @SuppressFBWarnings(value = "PATH_TRAVERSAL_IN", justification = "Parameter supplied by user / administrator.")
     private static String[] expandAtFiles(CmdLineParser parser, String[] args) throws CmdLineException {
-        AtFileExpansionState state = new AtFileExpansionState();
+        AtFileExpansionState state = new AtFileExpansionState(parser);
         for (String arg : args) {
             if (state.skipNextAtExpansion || !arg.startsWith("@")) {
                 state.accept(arg);
@@ -732,16 +736,45 @@ public class Launcher {
     }
 
     private static final class AtFileExpansionState {
+        private final Map<String, OptionHandler<?>> optionsByName;
+        private final String optionValueDelimiter;
         private final List<String> result = new ArrayList<>();
+        private boolean expectingOperand;
         private boolean skipNextAtExpansion;
+
+        private AtFileExpansionState(CmdLineParser parser) {
+            this.optionValueDelimiter = parser.getProperties().getOptionValueDelimiter();
+            Map<String, OptionHandler<?>> map = new HashMap<>();
+            for (OptionHandler<?> handler : parser.getOptions()) {
+                if (handler.option instanceof NamedOptionDef named) {
+                    map.put(named.name(), handler);
+                    for (String alias : named.aliases()) {
+                        map.put(alias, handler);
+                    }
+                }
+            }
+            this.optionsByName = map;
+        }
 
         private void accept(String token) {
             result.add(token);
-            if (skipNextAtExpansion) {
+            if (expectingOperand) {
+                expectingOperand = false;
                 skipNextAtExpansion = false;
-            } else if ("-cert".equals(token)) {
-                skipNextAtExpansion = true;
+                return;
             }
+            if (token.startsWith("-") && !hasInlineValue(token)) {
+                OptionHandler<?> handler = optionsByName.get(token);
+                if (handler != null && !(handler instanceof BooleanOptionHandler)) {
+                    expectingOperand = true;
+                    skipNextAtExpansion =
+                            handler.option instanceof NamedOptionDef named && "-cert".equals(named.name());
+                }
+            }
+        }
+
+        private boolean hasInlineValue(String token) {
+            return token.contains(optionValueDelimiter) || token.indexOf('=') != -1;
         }
     }
 
