@@ -78,6 +78,12 @@ THE SOFTWARE.
       <optional>true</optional>
     </dependency>
     <dependency>
+      <groupId>jakarta.websocket</groupId>
+      <artifactId>jakarta.websocket-client-api</artifactId>
+      <version>2.2.0</version>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
       <groupId>org.glassfish.tyrus.bundles</groupId>
       <artifactId>tyrus-standalone-client-jdk</artifactId>
       <version>2.2.3</version>
@@ -100,12 +106,6 @@ THE SOFTWARE.
           <artifactId>jsr305</artifactId>
         </exclusion>
       </exclusions>
-    </dependency>
-    <dependency>
-      <groupId>jakarta.websocket</groupId>
-      <artifactId>jakarta.websocket-client-api</artifactId>
-      <version>2.2.0</version>
-      <optional>true</optional>
     </dependency>
     <dependency>
       <groupId>net.jcip</groupId>
@@ -358,13 +358,22 @@ THE SOFTWARE.
       </plugin>
       <plugin>
         <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <rerunFailingTestsCount>4</rerunFailingTestsCount>
+          <properties>
+            <!-- https://junit.org/junit5/docs/snapshot/user-guide/#writing-tests-declarative-timeouts -->
+            <configurationParameters>junit.jupiter.execution.timeout.default=15s
+              junit.jupiter.execution.timeout.mode=disabled_on_debug
+              junit.jupiter.execution.timeout.thread.mode.default=SEPARATE_THREAD</configurationParameters>
+          </properties>
+        </configuration>
         <executions>
           <execution>
             <id>packaged-agent-test</id>
-            <phase>integration-test</phase>
             <goals>
               <goal>test</goal>
             </goals>
+            <phase>integration-test</phase>
             <configuration>
               <includes>
                 <include>**/AgentJarIT.java</include>
@@ -375,15 +384,6 @@ THE SOFTWARE.
             </configuration>
           </execution>
         </executions>
-        <configuration>
-          <rerunFailingTestsCount>4</rerunFailingTestsCount>
-          <properties>
-            <!-- https://junit.org/junit5/docs/snapshot/user-guide/#writing-tests-declarative-timeouts -->
-            <configurationParameters>junit.jupiter.execution.timeout.default=15s
-              junit.jupiter.execution.timeout.mode=disabled_on_debug
-              junit.jupiter.execution.timeout.thread.mode.default=SEPARATE_THREAD</configurationParameters>
-          </properties>
-        </configuration>
       </plugin>
       <plugin>
         <groupId>com.github.spotbugs</groupId>
