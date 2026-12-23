@@ -39,7 +39,7 @@ import org.jenkinsci.remoting.util.FastByteBufferQueueInputStream;
 import org.jenkinsci.remoting.util.IOUtils;
 
 /**
- * A {@link CommandTransport} that uses {@link ByteBuffer} rather than {@link byte[]}.
+ * A {@link CommandTransport} that uses {@link ByteBuffer} rather than {@code byte[]}.
  *
  * @since 3.0
  */

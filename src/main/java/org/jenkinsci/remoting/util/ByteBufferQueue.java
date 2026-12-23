@@ -396,7 +396,7 @@ public class ByteBufferQueue {
     }
 
     /**
-     * This method transfers bytes from the head of this buffer queue into the given destination {@link byte[]}.
+     * This method transfers bytes from the head of this buffer queue into the given destination {@code byte[]}.
      * The number of bytes transferred will be the smaller of the number of requested bytes and the remaining capacity
      * of the destination buffer.
      * @param dst the destination byte array into which the bytes are to be written.
