@@ -367,13 +367,17 @@ THE SOFTWARE.
               junit.jupiter.execution.timeout.thread.mode.default=SEPARATE_THREAD</configurationParameters>
           </properties>
         </configuration>
+      </plugin>
+      <plugin>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <version>${maven-surefire-plugin.version}</version>
         <executions>
           <execution>
             <id>packaged-agent-test</id>
             <goals>
-              <goal>test</goal>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
             </goals>
-            <phase>integration-test</phase>
             <configuration>
               <includes>
                 <include>**/AgentJarIT.java</include>
