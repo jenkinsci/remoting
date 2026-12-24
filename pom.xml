@@ -78,9 +78,15 @@ THE SOFTWARE.
       <optional>true</optional>
     </dependency>
     <dependency>
+      <groupId>jakarta.websocket</groupId>
+      <artifactId>jakarta.websocket-client-api</artifactId>
+      <version>2.2.0</version>
+      <optional>true</optional>
+    </dependency>
+    <dependency>
       <groupId>org.glassfish.tyrus.bundles</groupId>
       <artifactId>tyrus-standalone-client-jdk</artifactId>
-      <version>2.2.2</version>
+      <version>2.2.3</version>
       <optional>true</optional>
     </dependency>
     <dependency>
@@ -100,12 +106,6 @@ THE SOFTWARE.
           <artifactId>jsr305</artifactId>
         </exclusion>
       </exclusions>
-    </dependency>
-    <dependency>
-      <groupId>jakarta.websocket</groupId>
-      <artifactId>jakarta.websocket-client-api</artifactId>
-      <version>2.2.0</version>
-      <scope>provided</scope>
     </dependency>
     <dependency>
       <groupId>net.jcip</groupId>
@@ -367,6 +367,27 @@ THE SOFTWARE.
               junit.jupiter.execution.timeout.thread.mode.default=SEPARATE_THREAD</configurationParameters>
           </properties>
         </configuration>
+      </plugin>
+      <plugin>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <version>${maven-surefire-plugin.version}</version>
+        <executions>
+          <execution>
+            <id>packaged-agent-test</id>
+            <goals>
+              <goal>integration-test</goal>
+              <goal>verify</goal>
+            </goals>
+            <configuration>
+              <includes>
+                <include>**/AgentJarIT.java</include>
+              </includes>
+              <systemPropertyVariables>
+                <agentJar>${project.build.directory}/${project.build.finalName}.jar</agentJar>
+              </systemPropertyVariables>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
       <plugin>
         <groupId>com.github.spotbugs</groupId>
