@@ -43,7 +43,9 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
 import java.net.URLConnection;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -53,6 +55,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -83,7 +86,11 @@ import org.jenkinsci.remoting.util.https.NoCheckHostnameVerifier;
 import org.kohsuke.args4j.Argument;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.CmdLineParser;
+import org.kohsuke.args4j.NamedOptionDef;
 import org.kohsuke.args4j.Option;
+import org.kohsuke.args4j.ParserProperties;
+import org.kohsuke.args4j.spi.BooleanOptionHandler;
+import org.kohsuke.args4j.spi.OptionHandler;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
@@ -243,6 +250,10 @@ public class Launcher {
     public List<String> candidateCertificates;
 
     private List<X509Certificate> x509Certificates;
+
+    List<X509Certificate> getX509Certificates() {
+        return x509Certificates == null ? List.of() : List.copyOf(x509Certificates);
+    }
 
     private SSLSocketFactory sslSocketFactory;
 
@@ -454,9 +465,9 @@ public class Launcher {
 
     public static void main(String... args) throws IOException, InterruptedException {
         Launcher launcher = new Launcher();
-        CmdLineParser parser = new CmdLineParser(launcher);
+        CmdLineParser parser = createParser(launcher);
         try {
-            parser.parseArgument(args);
+            parseArguments(parser, args);
             if (launcher.args.size() == 2) {
                 System.err.println(
                         "WARNING: Providing the secret and agent name as positional arguments is deprecated; use \"-secret\" and \"-name\" instead.");
@@ -539,7 +550,7 @@ public class Launcher {
     }
 
     @SuppressFBWarnings(value = "PATH_TRAVERSAL_IN", justification = "Parameter supplied by user / administrator.")
-    private void createX509Certificates() {
+    void createX509Certificates() {
         if (candidateCertificates != null && !candidateCertificates.isEmpty()) {
             CertificateFactory factory;
             try {
@@ -653,8 +664,8 @@ public class Launcher {
 
         // Parse the server's pseudo-JNLP output
         Launcher bootstrap = new Launcher();
-        CmdLineParser parser = new CmdLineParser(bootstrap);
-        parser.parseArgument(jnlpArgs.toArray(new String[0]));
+        CmdLineParser parser = createParser(bootstrap);
+        parseArguments(parser, jnlpArgs.toArray(new String[0]));
         normalizeArguments(bootstrap);
         validateInboundAgentArgs(bootstrap);
 
@@ -681,6 +692,89 @@ public class Launcher {
         }
         if (bootstrap.failIfWorkDirIsMissing != WorkDirManager.DEFAULT_FAIL_IF_WORKDIR_IS_MISSING) {
             failIfWorkDirIsMissing = bootstrap.failIfWorkDirIsMissing;
+        }
+    }
+
+    private static CmdLineParser createParser(Launcher launcher) {
+        return new CmdLineParser(launcher, ParserProperties.defaults().withAtSyntax(false));
+    }
+
+    static void parseArguments(Launcher launcher, String... args) throws CmdLineException {
+        parseArguments(createParser(launcher), args);
+    }
+
+    private static void parseArguments(CmdLineParser parser, String... args) throws CmdLineException {
+        parser.parseArgument(expandAtFiles(parser, args));
+    }
+
+    /**
+     * Expands {@code @file} arguments in the same manner as args4j, while preserving {@code @file}
+     * values passed to {@code -cert} so {@link #createX509Certificates()} can load multi-line PEM
+     * files instead of having args4j parse PEM lines as CLI options.
+     */
+    @SuppressFBWarnings(value = "PATH_TRAVERSAL_IN", justification = "Parameter supplied by user / administrator.")
+    private static String[] expandAtFiles(CmdLineParser parser, String[] args) throws CmdLineException {
+        AtFileExpansionState state = new AtFileExpansionState(parser);
+        for (String arg : args) {
+            if (state.skipNextAtExpansion || !arg.startsWith("@")) {
+                state.accept(arg);
+                continue;
+            }
+            File file = new File(arg.substring(1));
+            if (!file.exists()) {
+                throw new CmdLineException(parser, "No such file: " + file.getPath());
+            }
+            try {
+                for (String line : Files.readAllLines(file.toPath(), Charset.defaultCharset())) {
+                    state.accept(line);
+                }
+            } catch (IOException e) {
+                throw new CmdLineException(parser, "Failed to read " + file, e);
+            }
+        }
+        return state.result.toArray(new String[0]);
+    }
+
+    private static final class AtFileExpansionState {
+        private final Map<String, OptionHandler<?>> optionsByName;
+        private final String optionValueDelimiter;
+        private final List<String> result = new ArrayList<>();
+        private boolean expectingOperand;
+        private boolean skipNextAtExpansion;
+
+        private AtFileExpansionState(CmdLineParser parser) {
+            this.optionValueDelimiter = parser.getProperties().getOptionValueDelimiter();
+            Map<String, OptionHandler<?>> map = new HashMap<>();
+            for (OptionHandler<?> handler : parser.getOptions()) {
+                if (handler.option instanceof NamedOptionDef named) {
+                    map.put(named.name(), handler);
+                    for (String alias : named.aliases()) {
+                        map.put(alias, handler);
+                    }
+                }
+            }
+            this.optionsByName = map;
+        }
+
+        private void accept(String token) {
+            result.add(token);
+            if (expectingOperand) {
+                expectingOperand = false;
+                skipNextAtExpansion = false;
+                return;
+            }
+            if (token.startsWith("-") && !hasInlineValue(token)) {
+                OptionHandler<?> handler = optionsByName.get(token);
+                if (handler != null && !(handler instanceof BooleanOptionHandler)) {
+                    expectingOperand = true;
+                    skipNextAtExpansion =
+                            handler.option instanceof NamedOptionDef named && "-cert".equals(named.name());
+                }
+            }
+        }
+
+        private boolean hasInlineValue(String token) {
+            return token.contains(optionValueDelimiter) || token.indexOf('=') != -1;
         }
     }
 
